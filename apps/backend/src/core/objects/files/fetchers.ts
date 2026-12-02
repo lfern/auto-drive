@@ -1,4 +1,5 @@
 import { Readable } from 'stream'
+import { decodeIPLDNodeData } from '@autonomys/auto-dag-data'
 import {
   composeNodesDataAsFileReadable,
   retrieveAndReassembleFolderAsZip,
@@ -102,7 +103,15 @@ export const FileGatewayObjectFetcher: ObjectFetcher = {
       GATEWAY_TIMEOUT_MS,
       `FileGateway.getNode(${cid})`,
     )
-    return Buffer.from(node)
+    // getNode returns the whole dag-pb encoded node, but the composer streams
+    // what we return as file bytes. Decode it and keep only the chunk data, like
+    // DBObjectFetcher does (see NodesUseCases.getChunksData), so a range read
+    // serves the same bytes whichever fetcher it goes through.
+    const decoded = decodeIPLDNodeData(new Uint8Array(node))
+    if (!decoded?.data) {
+      throw new ChunkNotFoundError(cid)
+    }
+    return Buffer.from(decoded.data)
   },
   // No batch endpoint on the gateway, so this stays a fan-out. It is not the
   // path issue #815 lives on — the gateway is only used for archived objects,

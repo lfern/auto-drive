@@ -141,6 +141,74 @@ describe('FilesUseCases', () => {
       expect(dbFetchFileSpy).toHaveBeenCalledWith('cid-fallback')
       expect(Buffer.concat(received).toString('utf8')).toBe('hello')
     })
+
+    it('serves the chunk data, not the whole node, when range reads go through the gateway', async () => {
+      const { FileGateway } = await import(
+        '../../../src/infrastructure/services/dsn/fileGateway/index.js'
+      )
+      const { createFileChunkIpldNode, encodeNode } = await import(
+        '@autonomys/auto-dag-data'
+      )
+
+      const chunkData: Record<string, Buffer> = {
+        'chunk-a': Buffer.from('hello '),
+        'chunk-b': Buffer.from('world'),
+      }
+      const metadata: OffchainMetadata = {
+        totalSize: '11',
+        dataCid: 'cid-reclaimed',
+        type: 'file',
+        chunks: [
+          { size: BigInt(6), cid: 'chunk-a' },
+          { size: BigInt(5), cid: 'chunk-b' },
+        ],
+      } as any
+
+      jest.spyOn(ObjectUseCases, 'isArchived').mockResolvedValue(true)
+      jest.spyOn(ObjectUseCases, 'hasAllNodeData').mockResolvedValue(false)
+      // What getNode returns since auto-sdk#839: the dag-pb encoded node
+      jest.spyOn(FileGateway, 'getNode').mockImplementation(async (cid) => {
+        const encoded = encodeNode(createFileChunkIpldNode(chunkData[cid]))
+        return encoded.buffer.slice(
+          encoded.byteOffset,
+          encoded.byteOffset + encoded.byteLength,
+        ) as ArrayBuffer
+      })
+
+      const stream = await FilesUseCases.retrieveFileByteRange(metadata, [0, 10])
+      const received: Buffer[] = []
+      for await (const data of stream) received.push(data)
+
+      expect(Buffer.concat(received).toString('utf8')).toBe('hello world')
+    })
+
+    it('throws ChunkNotFoundError when the gateway node carries no data', async () => {
+      const { FileGatewayObjectFetcher } = await import(
+        '../../../src/core/objects/files/fetchers.js'
+      )
+      const { FileGateway } = await import(
+        '../../../src/infrastructure/services/dsn/fileGateway/index.js'
+      )
+      const { ChunkNotFoundError } = await import(
+        '../../../src/errors/index.js'
+      )
+      const { createFileInlinkIpldNode, encodeNode } = await import(
+        '@autonomys/auto-dag-data'
+      )
+
+      // An inlink node: it has IPLD node data (its type), but no chunk payload
+      jest.spyOn(FileGateway, 'getNode').mockImplementation(async () => {
+        const encoded = encodeNode(createFileInlinkIpldNode([], 0, 1))
+        return encoded.buffer.slice(
+          encoded.byteOffset,
+          encoded.byteOffset + encoded.byteLength,
+        ) as ArrayBuffer
+      })
+
+      await expect(
+        FileGatewayObjectFetcher.fetchNode('chunk-empty'),
+      ).rejects.toThrow(ChunkNotFoundError)
+    })
   })
 
 
